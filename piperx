@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -eo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+command="${1:-open}"
+if (($#)); then shift; fi
+case "$command" in
+    install) exec bash ./install.sh "$@" ;;
+    update) exec bash ./scripts/update.sh "$@" ;;
+    version) cat VERSION; exit ;;
+    -h|--help|help)
+        echo 'Usage: ./piperx {open|devices|configure|commission|cameras|doctor|quest-sim|stop-sim|update|version}'
+        exit ;;
+esac
+source ./setup_piperx.bash
+export ROS_DOMAIN_ID=0 ROS_LOCALHOST_ONLY=1
+platform=src/piperx_shell_capture/scripts
+case "$command" in
+    open)
+        exec 8> .piperx-install.lock
+        flock -s -n 8 || { echo '安装或更新正在进行。' >&2; exit 1; }
+        if [[ -f rc3_capture_config/robot_mapping.json ]]; then
+            exec bash "$platform/start_connected_platform.sh" --desktop "$@"
+        fi
+        exec bash "$platform/start_connected_platform.sh" --workbench-only "$@"
+        ;;
+    devices)
+        python scripts/configure_rig.py devices
+        python "$platform/start_cameras.py" --list
+        ;;
+    configure|commission)
+        exec python scripts/configure_rig.py "$command" "$@"
+        ;;
+    cameras) exec bash "$platform/start_cameras.sh" "$@" ;;
+    doctor) exec bash "$platform/start_connected_platform.sh" --check-only "$@" ;;
+    quest-sim)
+        exec python src/touchgen_quest3_sim/scripts/start_sim.py "$@"
+        ;;
+    stop-sim)
+        exec python src/touchgen_quest3_sim/scripts/stop_sim.py "$@"
+        ;;
+    *) ./piperx help >&2; exit 2 ;;
+esac

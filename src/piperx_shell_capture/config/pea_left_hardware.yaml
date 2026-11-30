@@ -1,0 +1,44 @@
+task_profile: place_red_left_green
+base_output_root: ~/piperx_pea_data
+base_simulation_root: ~/piperx_pea_simulations
+schema: piperx.pea.config.v1
+simulated: false
+output_root: ~/piperx_pea_data_left
+simulation_root: ~/piperx_pea_simulations_left
+rc3_output_root: ~/piperx_rc3_data
+arm: right
+joint_names: [joint1, joint2, joint3, joint4, joint5, joint6]
+gripper_joint: gripper
+tcp_frame: right/base_link
+instruction: 抓起红方块，放到绿方块左边，然后松开夹爪。
+image_storage: {codec: jpeg, jpeg_quality: 95, chroma_subsampling: '444'}
+streams:
+  joints: {topic: /right/feedback/joint_states, type: sensor_msgs/msg/JointState, required: true, min_hz: 20}
+  tcp: {topic: /right/feedback/tcp_pose, type: geometry_msgs/msg/PoseStamped, required: true, min_hz: 20}
+  fixed_rgb: {topic: /camera_fixed/color/image_raw, type: sensor_msgs/msg/Image, required: true, min_hz: 15, reliability: reliable}
+  right_rgb: {topic: /camera_right/color/image_raw, type: sensor_msgs/msg/Image, required: true, min_hz: 15, reliability: reliable}
+  arm_status: {topic: /right/feedback/arm_status, type: diagnostic_msgs/msg/DiagnosticArray, required: false, min_hz: 0}
+  command: {topic: /right/control/joint_states, type: sensor_msgs/msg/JointState, required: false, min_hz: 0}
+gain_condition: [1.6, 0.6, 1.4, 1.0, 1.0, 1.0]
+reference_file: null
+probe:
+  hz: 10
+  amplitude: 0.5
+  step_scale: [0.002, 0.002, 0.002, 0.015, 0.015, 0.015]
+  max_delay_steps: 3
+  feedback_timeout_s: 0.3
+  return_timeout_s: 5.0
+  return_position_tolerance_m: 0.002
+  return_rotation_tolerance_rad: 0.02
+  max_excursion_m: 0.025
+  max_rotation_rad: 0.15
+task: {timeout_seconds: 60, stable_seconds: 3}
+hardware:
+  # Configure and review at the robot during supervised commissioning, not during installation.
+  commissioned: false
+  commissioning_note: ''
+  command_topic: /right/control/move_p
+  gripper_max_m: 0.08
+  allow_empty_feedback_frame: false
+  workspace_min_m: null
+  workspace_max_m: null

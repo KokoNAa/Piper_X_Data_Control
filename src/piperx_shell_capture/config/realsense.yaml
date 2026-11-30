@@ -1,0 +1,7 @@
+schema: piperx.realsense.v1
+color_profile: 640x480x30
+# Fill serial numbers as quoted strings only after checking the physical view.
+# Optional per-camera parameters_file: flat RealSense YAML, relative to this file.
+cameras:
+  fixed: {model: D435, serial: null}
+  right: {model: D405, serial: null}

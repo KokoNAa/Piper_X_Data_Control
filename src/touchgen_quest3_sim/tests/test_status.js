@@ -1,0 +1,13 @@
+const assert = require('node:assert/strict');
+require('../web/status.js');
+const hand={valid:true,status_text:'跟随中',button_values:[.8,.9],opening:.02};
+const state={calibration:{message:'方向已校准'},hands:{left:hand,right:hand}};
+const lines=QuestStatus.lines(state,100,90,true).join('\n');
+assert.match(lines,/方向已校准/);assert.match(lines,/左手：跟随中/);assert.match(lines,/右手：跟随中/);
+assert.match(lines,/扳机 0.80  侧握 0.90/);
+assert.match(QuestStatus.lines(state,2000,90,true).join('\n'),/等待 Ubuntu/);
+assert.doesNotMatch(QuestStatus.lines(state,2000,90,true).join('\n'),/跟随中/);
+assert.match(QuestStatus.lines(state,100,90,false).join('\n'),/连接断开/);
+state.hands.left={...hand,valid:false,status_text:'手部追踪：请拿起实体手柄'};
+assert.match(QuestStatus.lines(state,100,90,true).join('\n'),/手部追踪/);
+console.log('PASS: status labels, button values, stale state and disconnection');

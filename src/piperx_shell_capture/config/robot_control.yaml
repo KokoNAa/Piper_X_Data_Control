@@ -1,0 +1,33 @@
+schema: piperx.robot-control.config.v1
+commissioned: false
+commissioning_note: ''
+robot_id: piperx_right_can0
+tool_configuration_id: UNVERIFIED
+namespace: /right
+joint_names: [joint1, joint2, joint3, joint4, joint5, joint6]
+gripper_joint: gripper
+tcp_frame: right/base_link
+tcp_offset_m_rad: [0, 0, 0, 0, 0, 0]
+allow_empty_feedback_frame: false
+pose_root: ~/piperx_robot_control/poses
+rc3_output_root: ~/piperx_rc3_data
+pea_output_root: ~/piperx_pea_data
+workspace_min_m: null
+workspace_max_m: null
+joint_limits_rad:
+  - [-2.61799, 2.61799]
+  - [0.0, 3.14159]
+  - [-2.96705, 0.0]
+  - [-1.55334, 1.55334]
+  - [-1.55334, 1.55334]
+  - [-2.96705, 2.96705]
+feedback_timeout_s: 0.3
+max_joint_speed_rad_s: 0.08
+max_joint_accel_rad_s2: 0.25
+max_duration_s: 90
+hz: 20
+speed_percent: 5
+joint_tracking_tolerance_rad: 0.1
+return_tolerance_rad: 0.01
+cartesian_step_m: 0.001
+rotation_step_rad: 0.00872664626

@@ -1,0 +1,17 @@
+const assert=require('node:assert/strict');
+require('../web/view.js');
+require('../web/status.js');
+const ar=QuestView.settings('immersive-ar');
+assert.equal(ar.clear[3],0);assert.equal(ar.drawSimulation,false);
+const vr=QuestView.settings('immersive-vr');
+assert.equal(vr.clear[3],1);assert.equal(vr.drawSimulation,true);
+assert.doesNotThrow(()=>QuestView.validateBlend('immersive-ar','alpha-blend'));
+assert.doesNotThrow(()=>QuestView.validateBlend('immersive-ar','additive'));
+assert.throws(()=>QuestView.validateBlend('immersive-ar','opaque'),/透视/);
+assert.throws(()=>QuestView.settings('unknown'));
+const hand={valid:true,status:'following',status_text:'跟随中',button_values:[.8,.9],opening:.02};
+const state={calibration:{message:'已校准'},hands:{left:hand,right:hand}};
+const text=QuestStatus.lines(state,1,1,true,'immersive-ar').join('\n');
+assert.match(text,/现场透视/);assert.match(text,/真机运动未启用/);
+assert.match(text,/虚拟模型跟随中/);assert.match(text,/虚拟夹爪/);
+console.log('PASS: transparent AR, hidden simulation, explicit VR debug, blend rejection and truthful status');

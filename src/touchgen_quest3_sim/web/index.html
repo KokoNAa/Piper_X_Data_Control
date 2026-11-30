@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quest 3 · 双臂现场透视</title>
+<style>
+body{margin:0;background:#101825;color:#edf3ff;font:22px system-ui}main{max-width:900px;margin:6vh auto;padding:24px}
+h1{font-size:38px}button{font-size:30px;padding:22px 45px;background:#3e9cff;color:#071626;border:0;border-radius:15px}
+button:disabled{opacity:.4}p{line-height:1.6}.note{background:#1f2c40;padding:20px;border-radius:14px}
+select{font:inherit;padding:12px;margin-bottom:20px;max-width:100%}
+pre{white-space:pre-wrap;font-size:18px}canvas{display:none}
+</style>
+<main><h1>Quest 3 双臂现场透视</h1>
+<p>默认透过头显直接看真实机械臂和工作台。</p>
+<label for="viewMode">头显画面：</label><select id="viewMode"><option value="immersive-ar">真实环境透视（默认）</option><option value="immersive-vr">虚拟模型调试</option></select><br>
+<button id="enter" disabled>检查 WebXR…</button>
+<p class="note" id="controlInstructions">方向校准：松开两侧握键，让右手柄红色 X 轴指向机械臂前方，按左手 X。<br>
+按住手柄侧面的握持键：移动同侧虚拟手臂。<br>
+松开握持键：手臂保持当前位置。<br>食指扳机：虚拟夹爪开合。</p>
+<p id="controlScope">真实环境透视模式保留简短状态和手柄校准轴。电脑 RViz 显示虚拟双臂；当前手柄只驱动虚拟模型，真机运动未启用。</p>
+<pre id="status">正在连接 Ubuntu…</pre>
+<p id="motionNotice">真机运动未启用</p></main>
+<canvas id="canvas"></canvas><script src="/view.js?v=0.3.0"></script><script src="/status.js?v=0.3.0"></script><script src="/client.js?v=0.3.0"></script></html>

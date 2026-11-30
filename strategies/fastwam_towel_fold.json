@@ -1,0 +1,28 @@
+{
+  "schema": "piperx.quest.collection.strategy.v1",
+  "id": "fastwam_towel_fold",
+  "name": "FastWAM · 双臂毛巾对折",
+  "instruction": "将桌上平铺的毛巾对折一次。固定和腕部相机均需在线。只在两角对齐、毛巾留在桌面且双爪已释放时保存为训练样本。",
+  "arm": "dual",
+  "training_episodes": 80,
+  "cameras": ["fixed_rgb", "right_rgb"],
+  "min_seconds": 6,
+  "max_seconds": 90,
+  "stages": [
+    {
+      "name": "双臂夹取",
+      "prompt": "毛巾平铺，两臂分别夹住靠近机器人一侧的左、右布角。夹稳后松开双侧握键，按左 Y。",
+      "min_seconds": 0.5
+    },
+    {
+      "name": "同步对折",
+      "prompt": "双臂一同抬起近边，翻到远边并对齐两角。松开双侧握键，按左 Y。",
+      "min_seconds": 0.5
+    },
+    {
+      "name": "放置并确认",
+      "prompt": "松开双爪并移开。确认毛巾平放、对折到位后，松开双侧握键按右 B 保存。",
+      "min_seconds": 1
+    }
+  ]
+}

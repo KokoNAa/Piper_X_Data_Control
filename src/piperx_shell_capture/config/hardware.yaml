@@ -1,0 +1,47 @@
+schema: piperx.shell.config.v1
+simulated: false
+output_root: ~/piperx_shell_data
+arm: right
+instruction: 记住球的位置，遮挡后触碰盖住球的杯子。
+joint_names: [joint1, joint2, joint3, joint4, joint5, joint6]
+joint_source: joints
+tcp_frame: right/base_link
+gripper_joint: gripper
+calibration_file: null
+# These are wiring templates. Run doctor and update them after connecting hardware.
+streams:
+  joints: {topic: /right/feedback/joint_states, type: sensor_msgs/msg/JointState, required: true, min_hz: 20}
+  drag_joints: {topic: /right/feedback/leader_joint_states, type: sensor_msgs/msg/JointState, required: false, min_hz: 0}
+  tcp: {topic: /right/feedback/tcp_pose, type: geometry_msgs/msg/PoseStamped, required: false, min_hz: 0}
+  arm_status: {topic: /right/feedback/arm_status, type: diagnostic_msgs/msg/DiagnosticArray, required: false, min_hz: 0}
+  gripper_status: {topic: /right/feedback/gripper_status, type: diagnostic_msgs/msg/DiagnosticArray, required: false, min_hz: 0}
+  command: {topic: /right/control/joint_states, type: sensor_msgs/msg/JointState, required: false, min_hz: 0}
+  fixed_rgb: {topic: /camera_fixed/color/image_raw, type: sensor_msgs/msg/Image, required: true, min_hz: 15}
+  left_rgb: {topic: /camera_left/color/image_raw, type: sensor_msgs/msg/Image, required: true, min_hz: 15}
+  right_rgb: {topic: /camera_right/color/image_raw, type: sensor_msgs/msg/Image, required: true, min_hz: 15}
+  fixed_info: {topic: /camera_fixed/color/camera_info, type: sensor_msgs/msg/CameraInfo, required: false, min_hz: 0}
+  left_info: {topic: /camera_left/color/camera_info, type: sensor_msgs/msg/CameraInfo, required: false, min_hz: 0}
+  right_info: {topic: /camera_right/color/camera_info, type: sensor_msgs/msg/CameraInfo, required: false, min_hz: 0}
+quality:
+  stale_seconds: 0.5
+  max_gap_seconds: 0.25
+  max_camera_skew_seconds: 0.02
+  prefix_joint_drift_rad: 0.03
+  min_cue_seconds: 1.5
+  min_clear_delay_seconds: 0.8
+  min_hold_seconds: 0.5
+replay:
+  topic: /right/control/joint_states
+  hz: 30
+  speed_scale: 0.5
+  max_joint_speed_rad_s: 0.3
+  max_joint_accel_rad_s2: 1.0
+  start_tolerance_rad: 0.05
+  tracking_tolerance_rad: 0.2
+  limits:
+    - [-2.61799, 2.61799]
+    - [0.0, 3.14159]
+    - [-2.96705, 0.0]
+    - [-1.55334, 1.55334]
+    - [-1.55334, 1.55334]
+    - [-2.96705, 2.96705]
