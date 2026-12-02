@@ -120,7 +120,7 @@ def run(mode, stop, workspace):
     if mode == 'dual':
         command = ['/usr/bin/bash', str(handover / 'start_quest_dual_follow.sh')]
     else:
-        command = ['/usr/bin/bash', str(handover / 'start_quest_right_follow.sh'), '8', 'stream30']
+        command = ['/usr/bin/bash', str(handover / 'start_quest_right_follow.sh'), '8', 'stairvla']
     log_dir = workspace / 'logs/collection_platform/quest_teleop'
     log_dir.mkdir(parents=True, exist_ok=True)
     prefix = f'{time.strftime("%Y%m%dT%H%M%S")}_{os.getpid()}_{mode}'
@@ -149,7 +149,7 @@ def run(mode, stop, workspace):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('dual', 'right'))
+    parser.add_argument('mode', choices=('dual', 'right', 'stairvla_right'))
     parser.add_argument('--managed', action='store_true', help='Stop when the workbench closes its stdin pipe')
     args = parser.parse_args()
     stop = threading.Event()

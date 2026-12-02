@@ -141,12 +141,30 @@ def validate_joint_test(cfg):
             raise ValueError('guided test must retain the verified PiPER-X manufacturer limits')
 
 
-def check_manufacturer_position(cfg,q):
-    q=finite_vector(q,6,'manufacturer joint position')
-    limits=np.asarray(cfg['manufacturer_joint_limits_rad'],float)
-    if limits.shape!=(6,2) or np.any(q<limits[:,0]) or np.any(q>limits[:,1]):
-        raise ValueError('当前姿态超出厂家关节限位，请先可靠支撑并调整到合法姿态')
+class JointLimitError(ValueError):
+    """A measured or requested joint position exceeds its configured bounds."""
+
+
+def check_joint_position(q, limits, *, measured=False):
+    q = finite_vector(q, 6, 'joint position')
+    limits = np.asarray(limits, dtype=float)
+    if limits.shape != (6, 2):
+        raise ValueError('关节限位配置无效')
+    outside = np.flatnonzero((q < limits[:, 0]) | (q > limits[:, 1]))
+    if outside.size:
+        source = '实测' if measured else '目标'
+        angles = ', '.join(f'J{i+1} {source} {math.degrees(q[i]):+.3f}° '
+                           f'超限（{math.degrees(limits[i, 0]):.2f}° 至 {math.degrees(limits[i, 1]):.2f}°）'
+                           for i in outside)
+        raise JointLimitError(angles)
     return q
+
+
+def check_manufacturer_position(cfg, q):
+    try:
+        return check_joint_position(q, cfg['manufacturer_joint_limits_rad'], measured=True)
+    except JointLimitError as exc:
+        raise JointLimitError(f'{exc} · 厂家关节限位') from exc
 
 
 def guided_test_scope(cfg,q,xyz,generation):

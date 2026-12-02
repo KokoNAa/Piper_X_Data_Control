@@ -54,6 +54,12 @@ globalThis.QuestStatus = {
   rightFollow(state, side='right') {
     const arm=side==='left'?'左臂':'右臂', grip=side==='left'?'左握键':'右握键';
     if (!state) return ['等待 Ubuntu '+arm+'控制状态'];
+    if (state.phase==='joint_limit') return [
+      arm+'关节限位 · 动作暂停',
+      String(state.reason || '').slice(0,46),
+      '松开两侧握键；若实测超限，先把关节调回范围内',
+      '待停稳并恢复 CAN 保持后，重新握键继续',
+    ];
     if (state.phase==='recovery') return [
       '跟踪保护 · '+arm+'保持',
       String(state.reason || '').slice(0,46),
@@ -93,7 +99,7 @@ globalThis.QuestStatus = {
       const state=index===0?left:right;
       const title=index===0?'左臂':'右臂';
       const rows=this.rightFollow(state,side);
-      if(!state || state.phase==='recovery')return [title+' · '+rows[0], ...rows.slice(1,2)];
+      if(!state || ['recovery','joint_limit'].includes(state.phase))return [title+' · '+rows[0], ...rows.slice(1,2)];
       const label=state.phase==='following' && state.gate_open===true ?
         '跟随中 · '+state.actual_hz.toFixed(1)+' Hz' : rows[0];
       const width=Number.isFinite(state.gripper_mm)?' · 夹爪 '+state.gripper_mm.toFixed(1)+' mm':'';

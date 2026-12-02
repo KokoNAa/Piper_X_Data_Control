@@ -12,6 +12,7 @@ import time
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from piperx_shell_capture.robot_control import check_joint_position
 from touchgen_quest3_sim.kinematics import Arm, CLIENT_BUILD, Simulator, filtered_target
 
 
@@ -75,10 +76,12 @@ class RightFollowPreview:
     def __init__(self, start, limits, arm=None, joint_speed=JOINT_SPEED, joint_accel=None,
                  joint_window=JOINT_WINDOW, translation_window=TRANSLATION_WINDOW_M,
                  saturate_target=False, cartesian_box=None, translation_only=False, wrist_crossing=False,
-                 *, translation_scale=.5, rotation_scale=.7, filter_retention_at_30hz=.65, side='right'):
+                 *, translation_scale=.5, rotation_scale=.7, filter_retention_at_30hz=.65, side='right',
+                 guard_wrist_zero=True, input_timeout=INPUT_TIMEOUT):
         self.arm = arm or Arm()
         self.sim = Simulator(self.arm, translation_scale=translation_scale, rotation_scale=rotation_scale,
-                             calibration_side=side)
+                             calibration_side=side, input_timeout=max(.4, input_timeout))
+        self.input_timeout = input_timeout
         self.right = self.sim.hands['right']
         self.hand = self.sim.hands[side]
         self.start = np.asarray(start, dtype=float)
@@ -98,12 +101,12 @@ class RightFollowPreview:
         self.filter_retention_at_30hz = filter_retention_at_30hz
         if wrist_crossing and (cartesian_box is None or not saturate_target or translation_only):
             raise ValueError('腕轴过零需要已确认的末端工作区和完整位姿遥操')
-        self.wrist_sides = np.sign(self.start[4:6])
+        self.wrist_sides = np.sign(self.start[4:6]) if guard_wrist_zero else ()
         self.wrist_margin = WRIST_CROSS_MARGIN if wrist_crossing else WRIST_ZERO_MARGIN
         self.coordinated_steps = cartesian_box is not None or translation_only
         self.minimum = self.limits[:, 0].copy()
         self.maximum = self.limits[:, 1].copy()
-        if wrist_crossing:
+        if self.wrist_crossing:
             self.minimum += JOINT_BRAKING_MARGIN
             self.maximum -= JOINT_BRAKING_MARGIN
         if joint_window is not None:
@@ -132,14 +135,7 @@ class RightFollowPreview:
                     self.maximum[axis] = min(self.maximum[axis], -bound)
 
     def validate(self, q, *, crossing_axis=None, measured=False):
-        if not np.isfinite(q).all():
-            raise ValueError('关节角度包含无效数值')
-        outside = np.flatnonzero((q < self.limits[:, 0]) | (q > self.limits[:, 1]))
-        if outside.size:
-            axis = outside[0]
-            source = '实测' if measured else '目标'
-            low, high = np.degrees(self.limits[axis])
-            raise ValueError(f'J{axis+1} {source} {math.degrees(q[axis]):+.3f}° 超出限位 [{low:.2f}°, {high:.2f}°]')
+        check_joint_position(q, self.limits, measured=measured)
         for axis, side in enumerate(self.wrist_sides, start=4):
             if axis != crossing_axis and q[axis] * side <= self.wrist_margin:
                 source = '实测' if measured else '目标'
@@ -240,38 +236,17 @@ class RightFollowPreview:
                 view.get('environment_blend_mode') not in ('alpha-blend', 'additive')):
             self.hold(invalidate=True)
             return
-        if self.sim.last_rx is not None and now-self.sim.last_rx > INPUT_TIMEOUT:
+        if self.sim.last_rx is not None and now-self.sim.last_rx > self.input_timeout:
             self.hold(invalidate=True)
         reference = (self.sim.session_id, self.sim.reference_id)
         self.sim.ingest(packet, now=now)
         if reference != (self.sim.session_id, self.sim.reference_id):
             self.hold(invalidate=True)
 
-    def step(self, now, dt=PERIOD, *, elapsed_dt=None, measured_joints=None, lead=None):
-        self.limiting_joint = None
-        self.limiting_face = None
-        self.lead_limited = False
-        self.ik_limited = False
-        hand = self.hand
-        if (not hand['valid'] or hand['last_rx'] is None or now-hand['last_rx'] > INPUT_TIMEOUT):
-            self.hold(invalidate=True)
-            return self.q.copy()
-        if not hand['grip'] or not self.sim.calibration['calibrated']:
-            self.hold(invalidate=hand['grip'])
-            return self.q.copy()
-        command_dt = min(PERIOD, max(0., dt))
-        dt = command_dt if elapsed_dt is None else min(PERIOD, max(command_dt, elapsed_dt))
-        current = self.arm.fk(self.q)[0] if self.coordinated_steps else None
-        step_box = self.cartesian_box
-        desired = hand['desired'].copy()
+    def pose_target(self, current, step_box, dt):
+        desired = self.hand['desired'].copy()
         if step_box is not None:
-            if self.wrist_crossing:
-                # A current pose in the stopping margin can hold or retreat.
-                # The step may never push it farther out on any such face.
-                low, high = step_box
-                position = current[:3, 3]
-                step_box = np.minimum(low, position), np.maximum(high, position)
-                self.limiting_face = cartesian_limit_face(desired[:3, 3], step_box)
+            self.limiting_face = cartesian_limit_face(desired[:3, 3], step_box)
             desired[:3, 3] = np.clip(desired[:3, 3], *step_box)
         else:
             desired[:3, 3] = self.origin[:3, 3] + bound_vector(
@@ -282,18 +257,40 @@ class RightFollowPreview:
         elif self.cartesian_box is None:
             offset = Rotation.from_matrix(desired[:3, :3] @ r0.T).as_rotvec()
             desired[:3, :3] = Rotation.from_rotvec(bound_vector(offset, ORIENTATION_WINDOW_RAD)).as_matrix() @ r0
-        self.filtered = filtered_target(self.filtered, desired, dt,
-                                        retention_at_30hz=self.filter_retention_at_30hz)
-        target = self.filtered
-        if self.coordinated_steps:
-            # Small numerical increments keep the IK branch and joint interpolation continuous.
-            target = self.coordinated_target(current, 1.)
-            if self.wrist_crossing and np.min(np.abs(self.q[4:6])) <= WRIST_CROSS_START:
-                intent = self.arm.solve(self.coordinated_target(current, 3.), self.q)
-                request = self.crossing_request(intent, measured_joints)
-                if request is not None:
-                    raise request
-        solution = self.arm.solve(target, self.q)
+        self.filtered = filtered_target(self.filtered, desired, dt, retention_at_30hz=self.filter_retention_at_30hz)
+        return self.coordinated_target(current, 1.) if self.coordinated_steps else self.filtered
+
+    def solve_target(self, target):
+        return self.arm.solve(target, self.q)
+
+    def step(self, now, dt=PERIOD, *, elapsed_dt=None, measured_joints=None, lead=None):
+        self.limiting_joint = None
+        self.limiting_face = None
+        self.lead_limited = False
+        self.ik_limited = False
+        hand = self.hand
+        if (not hand['valid'] or hand['last_rx'] is None or now-hand['last_rx'] > self.input_timeout):
+            self.hold(invalidate=True)
+            return self.q.copy()
+        if not hand['grip'] or not self.sim.calibration['calibrated']:
+            self.hold(invalidate=hand['grip'])
+            return self.q.copy()
+        command_dt = min(PERIOD, max(0., dt))
+        dt = command_dt if elapsed_dt is None else min(PERIOD, max(command_dt, elapsed_dt))
+        current = self.arm.fk(self.q)[0] if self.coordinated_steps else None
+        step_box = self.cartesian_box
+        if step_box is not None and self.wrist_crossing:
+            # A current pose in the stopping margin can hold or retreat.
+            low, high = step_box
+            position = current[:3, 3]
+            step_box = np.minimum(low, position), np.maximum(high, position)
+        target = self.pose_target(current, step_box, dt)
+        if self.coordinated_steps and self.wrist_crossing and np.min(np.abs(self.q[4:6])) <= WRIST_CROSS_START:
+            intent = self.arm.solve(self.coordinated_target(current, 3.), self.q)
+            request = self.crossing_request(intent, measured_joints)
+            if request is not None:
+                raise request
+        solution = self.solve_target(target)
         if self.wrist_crossing:
             # Keep an outward request on a braking boundary from shrinking
             # the coordinated step of every other joint to zero.
@@ -326,7 +323,7 @@ class RightFollowPreview:
             reached = self.arm.fk(solution)[0]
             position_error = np.linalg.norm(reached[:3,3]-target[:3,3])
             rotation_error = Rotation.from_matrix(target[:3,:3] @ reached[:3,:3].T).magnitude()
-            self.ik_limited = position_error > .0015 or rotation_error > math.radians(.75)
+            self.ik_limited |= position_error > .0015 or rotation_error > math.radians(.75)
         self.validate(solution)
         delta = solution - self.q
         if self.joint_accel is None:
@@ -391,7 +388,7 @@ class RightFollowPreview:
             self.velocity[:] = (candidate - self.q) / dt
         self.validate(candidate)
         if (self.cartesian_box is None and
-                Rotation.from_matrix(pose[:3, :3] @ r0.T).magnitude() > ORIENTATION_WINDOW_RAD + math.radians(.1)):
+                Rotation.from_matrix(pose[:3, :3] @ self.origin[:3, :3].T).magnitude() > ORIENTATION_WINDOW_RAD + math.radians(.1)):
             raise LocalMotionLimit('planned TCP rotation exceeds the trial limit')
         self.q[:] = candidate
         self.active = True

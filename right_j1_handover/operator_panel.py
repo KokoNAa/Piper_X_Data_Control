@@ -31,6 +31,8 @@ QUEST_RESPONSE_SPEED_PERCENT = 6
 QUEST_RESPONSE_SPEED_OPTIONS = (QUEST_RESPONSE_SPEED_PERCENT, 7, 10, 100)
 QUEST_FULL_SPEED_TRIAL_SECONDS = 6.
 QUEST_FOLLOW_COMMAND_TIMEOUT = .35
+QUEST_STAIRVLA_TIMEOUT = .5
+QUEST_STAIRVLA_MODE_REFRESH = 1.
 QUEST_FOLLOW_MAX_TRACKING_PAUSE = 1.5
 QUEST_HIGH_FOLLOW_FIRMWARE = frozenset({'S-V1.9-1'})
 QUEST_GRIPPER_MAX_WIDTH_M = control.DEFAULT_GRIPPER_MAX_WIDTH_M
@@ -275,6 +277,8 @@ def held_driver_type(base):
             self.quest_lease = None
             self.quest_last_heartbeat = 0.
             self.quest_high_active = False
+            self.quest_stairvla = False
+            self.quest_last_mode = 0.
             self.quest_full_speed = False
             self.quest_full_deadline = None
             self.quest_gripper_commanded = False
@@ -359,9 +363,13 @@ def held_driver_type(base):
                 return response
             peak = values['peak_speed_rad_s'].double_value
             group_return = values['return_pose'].bool_value
+            continuous_100 = values.get('quest_continuous_100')
+            namespace = self.platform_cfg.get('namespace')
+            stairvla = (quest_high is not None and quest_high.bool_value and
+                        continuous_100 is not None and namespace in ('/left', '/right'))
             if quest_high is not None and (quest_high.type != ParameterType.PARAMETER_BOOL or
                     not group_return or not self.platform_cfg.get('integrated_control') or
-                    not 0. < peak <= QUEST_FOLLOW_MAX_SPEED or
+                    (peak != 0. if stairvla else not 0. < peak <= QUEST_FOLLOW_MAX_SPEED) or
                     (quest_high.bool_value and self.firmware_version not in QUEST_HIGH_FOLLOW_FIRMWARE)):
                 response.result.successful = False
                 response.result.reason = 'Quest 跟随配置、速度或高跟随固件未获验收'
@@ -373,17 +381,17 @@ def held_driver_type(base):
                 elif response_profile.type == ParameterType.PARAMETER_INTEGER:
                     response_percent = response_profile.integer_value
                 if (response_percent not in QUEST_RESPONSE_SPEED_OPTIONS or quest_high is None or
-                        quest_high.bool_value or lease is None or
-                        not math.isclose(peak, QUEST_FOLLOW_MAX_SPEED, rel_tol=0., abs_tol=1e-9)):
+                        (quest_high.bool_value and not (stairvla and response_percent == 100)) or
+                        lease is None or (not stairvla and
+                        not math.isclose(peak, QUEST_FOLLOW_MAX_SPEED, rel_tol=0., abs_tol=1e-9))):
                     response.result.successful = False
                     response.result.reason = '响应档仅用于有心跳保护的 8°/s 普通 Quest 跟随'
                     return response
-            continuous_100 = values.get('quest_continuous_100')
-            if self.platform_cfg.get('namespace') == '/left' and quest_high is not None and (
-                    self.platform_cfg.get('quest_left_enabled') is not True or quest_high.bool_value or
-                    lease is None or response_percent != 10 or continuous_100 is not None):
+            if namespace == '/left' and quest_high is not None and (
+                    self.platform_cfg.get('quest_left_enabled') is not True or lease is None or
+                    (not stairvla and (quest_high.bool_value or response_percent != 10 or continuous_100 is not None))):
                 response.result.successful = False
-                response.result.reason = '左臂 Quest 仅开放有心跳保护的普通 30 Hz Move J，固件 10%'
+                response.result.reason = '左臂尚未启用 Quest 或跟随档配置无效'
                 return response
             if continuous_100 is not None and (
                     continuous_100.type != ParameterType.PARAMETER_BOOL or
@@ -423,13 +431,17 @@ def held_driver_type(base):
                 try:
                     generation = self.latch.check()
                     require_session(self.platform_cfg)
-                    speed_percent, peak = motion_speed_settings(self.platform_cfg, planned_peak)
-                    if quest_response_percent is not None:
-                        speed_percent = max(speed_percent, quest_response_percent)
+                    stairvla = quest_high is True and quest_continuous_100 and quest_response_percent == 100
+                    if stairvla:
+                        speed_percent, peak = 100, 0.
+                    else:
+                        speed_percent, peak = motion_speed_settings(self.platform_cfg, planned_peak)
+                        if quest_response_percent is not None:
+                            speed_percent = max(speed_percent, quest_response_percent)
                     if not self.test_prepared or not self._check_arm_ready() or not self.enable_flag:
-                        raise ValueError('右臂保持、使能或反馈尚未就绪')
+                        raise ValueError('机械臂保持、使能或反馈尚未就绪')
                     if not self._held_mode():
-                        raise ValueError('当前没有正常的右臂 CAN Move J 状态')
+                        raise ValueError('当前没有正常的 CAN Move J 状态')
                     if self.quest_high_active or self.quest_full_speed:
                         raise ValueError('请先恢复普通 Move J 的当前位置保持')
 
@@ -472,6 +484,8 @@ def held_driver_type(base):
                     self.quest_last_heartbeat = self.last_command
                     self.group_return = group_return
                     self.active_peak_rad_s = peak
+                    self.quest_stairvla = stairvla
+                    self.quest_last_mode = self.last_command
                     self.control_enabled = True
                     response.success = True
                     modifier = '，已发送高跟随请求 0xAD' if quest_high else ''
@@ -493,9 +507,13 @@ def held_driver_type(base):
                     return
                 sent = int(stamp) / 1e9
                 now = time.monotonic()
-                if (now-self.quest_last_heartbeat < QUEST_FOLLOW_COMMAND_TIMEOUT and
-                        self.quest_last_heartbeat < sent <= now and now-sent < QUEST_FOLLOW_COMMAND_TIMEOUT):
+                timeout = self._quest_timeout()
+                if (now-self.quest_last_heartbeat < timeout and
+                        self.quest_last_heartbeat < sent <= now and now-sent < timeout):
                     self.quest_last_heartbeat = sent
+
+        def _quest_timeout(self):
+            return QUEST_STAIRVLA_TIMEOUT if self.quest_stairvla else QUEST_FOLLOW_COMMAND_TIMEOUT
 
         def _check_quest_command_timeout(self):
             from std_srvs.srv import Trigger
@@ -513,10 +531,11 @@ def held_driver_type(base):
                         reason = 'Quest 实机反馈失效或不可控'
                     elif self.quest_full_deadline is not None and now >= self.quest_full_deadline:
                         reason = '100% 固件试动时间已到'
-                    elif now-self.quest_last_heartbeat >= QUEST_FOLLOW_COMMAND_TIMEOUT:
+                    elif now-self.quest_last_heartbeat >= self._quest_timeout():
                         reason = 'Quest 心跳超时'
                     elif now-self.last_command >= QUEST_FOLLOW_MAX_TRACKING_PAUSE:
-                        reason = 'Quest 等待跟踪反馈超时'
+                        reason = ('Quest 未收到有效关节目标' if self.quest_stairvla
+                                  else 'Quest 等待跟踪反馈超时')
                     else:
                         return
                 elif now-self.last_command < QUEST_FOLLOW_COMMAND_TIMEOUT:
@@ -533,7 +552,7 @@ def held_driver_type(base):
             if self.quest_lease is not None:
                 now = time.monotonic()
                 if ((self.quest_full_deadline is not None and now >= self.quest_full_deadline) or
-                        now-self.quest_last_heartbeat >= QUEST_FOLLOW_COMMAND_TIMEOUT or
+                        now-self.quest_last_heartbeat >= self._quest_timeout() or
                         now-self.last_command >= QUEST_FOLLOW_MAX_TRACKING_PAUSE):
                     return False
             return self._held_mode() and super()._check_can_control()
@@ -757,6 +776,17 @@ def held_driver_type(base):
                 response.message = str(exc)
             return response
 
+        def _move_j_callback(self, msg):
+            with self.command_lock:
+                now = time.monotonic()
+                if (self.quest_stairvla and now-self.quest_last_mode >= QUEST_STAIRVLA_MODE_REFRESH
+                        and self._check_can_control()):
+                    sdk = self.agx_arm
+                    sdk._send_msg(sdk._MSG_ModeCtrl(ctrl_mode=1, move_mode=1, move_spd_rate_ctrl=100,
+                                                   mit_mode=0xAD))
+                    self.quest_last_mode = now
+                super()._move_j_callback(msg)
+
         def _valid_joint_command(self, msg, allow_gripper_only=False):
             if not self.platform_cfg.get('operator_joint_jog'):
                 return super()._valid_joint_command(msg, allow_gripper_only)
@@ -778,20 +808,20 @@ def held_driver_type(base):
                     return False
                 if abs(target[gripper] - width) > QUEST_GRIPPER_MAX_LEAD_M:
                     return False
-            offsets = [abs(target[name] - start) for name, start in zip(names, self.jog_origin)]
             measured = self.agx_arm.get_joint_angles()
             cfg = self.platform_cfg
             if (measured is None or not 0 <= time.time() - measured.timestamp <= cfg['feedback_timeout_s'] or
                     len(measured.msg) != 6 or not all(map(math.isfinite, measured.msg))):
                 return False
-            # Bound only the next setpoint's lead over measured feedback. The
-            # requested move can accumulate across the complete joint range.
+            if self.quest_stairvla:
+                return True
             command_hz = QUEST_FOLLOW_HZ if self.quest_follow_active else cfg['hz']
             lead_limit = cfg['joint_tracking_tolerance_rad'] + self.active_peak_rad_s / command_hz + ANGLE_TOLERANCE
             if any(abs(target[name] - position) > lead_limit for name, position in zip(names, measured.msg)):
                 return False
             if self.group_return:
                 return True
+            offsets = [abs(target[name] - start) for name, start in zip(names, self.jog_origin)]
             axes = [axis for axis, offset in enumerate(offsets) if offset > ANGLE_TOLERANCE]
             if len(axes) > 1 or (axes and self.jog_axis not in (None, axes[0])):
                 return False
@@ -819,6 +849,7 @@ def held_driver_type(base):
             with self.command_lock:
                 self.control_enabled = False
                 self.quest_follow_active = False
+                self.quest_stairvla = False
                 self.quest_lease = None
                 hold_gripper = self.quest_gripper_commanded
                 self.quest_gripper_commanded = False
@@ -842,6 +873,7 @@ def held_driver_type(base):
                         return response
                     self.quest_full_speed = False
                     self.quest_full_deadline = None
+                    self.quest_high_active = False
                 response = super().hold_callback(request, response)
                 if self.latch.read()['latched']:
                     return response

@@ -12,8 +12,9 @@ const dualFollow = continuousFollow && pageParams.get('dual') === '1';
 const replayOnly = continuousFollow && pageParams.get('replay_only') === '1';
 const firmwareTrial = continuousFollow && pageParams.get('firmware_trial') === '1';
 const wristCrossing = continuousFollow && pageParams.get('wrist_crossing') === '1';
+const stairvlaFollow = continuousFollow && pageParams.get('follow_mode') === 'stairvla';
 const multiJointTrial = rightJ1Trial && (pageParams.get('j1_check') === 'multi' || workspaceTrial);
-const trialTitle = dualFollow ? '双臂连续遥操' : replayOnly ? '右臂真机回放' : firmwareTrial ? '100% 固件速度试动' : continuousFollow ? '右臂连续遥操' : workspaceTrial ? '右臂工作区续握试动' : multiJointTrial ? '右臂多轴连续试动' :
+const trialTitle = dualFollow ? (stairvlaFollow ? '双臂高跟随模式' : '双臂连续遥操') : stairvlaFollow ? '右臂高跟随模式' : replayOnly ? '右臂真机回放' : firmwareTrial ? '100% 固件速度试动' : continuousFollow ? '右臂连续遥操' : workspaceTrial ? '右臂工作区续握试动' : multiJointTrial ? '右臂多轴连续试动' :
   bidirectionalTrial ? '右臂 J1 双向试动' : '右臂 J1 单次试动';
 const trialInstruction = dualFollow ?
   '左右红 X 各对准对应臂前方，松双握键按左 X；各侧握键接管，扳机调夹爪' : firmwareTrial ?
@@ -28,7 +29,7 @@ const requestedSpeed = Number(pageParams.get('follow_speed'));
 const workspaceSpeed = [3, 5, 8].includes(requestedSpeed) ? requestedSpeed : 3;
 const followProfile = continuousFollow && pageParams.get('follow_hz') === '30' ?
   '目标 30 Hz · ' + (pageParams.get('follow_mode') === 'high' ? '高跟随试用 · ' : '') : '';
-const trialLimit = firmwareTrial ? '30 Hz · 主机上限 8°/s · 单次约 5 秒 · 禁用夹爪' : workspaceTrial ? followProfile + '常规速度上限 ' + workspaceSpeed + '°/s' +
+const trialLimit = stairvlaFollow ? '目标 30 Hz · 固件 100% 高跟随' : firmwareTrial ? '30 Hz · 主机上限 8°/s · 单次约 5 秒 · 禁用夹爪' : workspaceTrial ? followProfile + '常规速度上限 ' + workspaceSpeed + '°/s' +
   (wristCrossing ? ' · 腕轴过零使用 18°/s 档' : '') :
   multiJointTrial ? '腕端 15 mm · 关节速度上限 3°/s' :
   bidirectionalTrial ? '每段最多 0.80°' : '单次最多 0.30°';
@@ -54,7 +55,7 @@ function recoveryTicket() {
   return [rightFollowState,leftFollowState].find(state=>state?.phase==='recovery' && state.recovery_ticket)?.recovery_ticket;
 }
 function statusLines() {
-  if (dualFollow) return ['现场透视 · 双臂连续遥操',
+  if (dualFollow) return ['现场透视 · ' + trialTitle,
     ...(connected ? QuestStatus.dualFollow(leftFollowState,rightFollowState) : ['Ubuntu 数据连接断开']),
     ...(session?.visibilityState==='visible-blurred' ? ['收起 Quest 系统菜单，回到透视页面'] :
       recoveryTicket() ? ['松开双握键，右手柄指向「恢复控制」'] : [
@@ -68,7 +69,7 @@ function statusLines() {
     return [
       '现场透视 · ' + trialTitle,
       ...(connected ? QuestStatus.rightFollow(rightFollowState) : ['Ubuntu 数据连接断开']),
-      ...(rightFollowState?.phase==='recovery' ? [] :
+      ...(['recovery','joint_limit'].includes(rightFollowState?.phase) ? [] :
         [rightControllerTracked ? trialInstruction : '右手柄未跟踪，恢复后先松开握键',
           ...(rightFollowState?.firmware_selectable && rightFollowState.phase==='ready' ?
             ['松开双握键 · 按左摇杆切换 10% / 100%'] : []),

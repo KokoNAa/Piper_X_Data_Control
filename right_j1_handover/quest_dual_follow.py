@@ -26,7 +26,7 @@ def quest_workspace_mm(cfg):
 
 def open_headset(token):
     query = urlencode(dict(right_j1_trial=token, j1_check='workspace', continuous=1, dual=1,
-                           follow_speed=8, follow_hz=30, follow_mode='normal', wrist_crossing=1))
+                           follow_hz=30, follow_mode='stairvla'))
     url = shlex.quote('http://localhost:8765/?' + query)
     subprocess.run(['adb', '-d', 'reverse', 'tcp:8765', 'tcp:8765'], check=True, timeout=6)
     subprocess.run(['adb', '-d', 'shell', '-n',
@@ -55,8 +55,8 @@ def main():
                 futures = {}
                 try:
                     for side, box in workspaces.items():
-                        args = ['--arm', side, '--token', token, '--continuous', '--stream-30', '--wrist-crossing',
-                                '--response-profile', '10', '--speed-deg-s', '8', '--workspace-mm', *map(str, box)]
+                        args = ['--arm', side, '--token', token, '--continuous', '--stairvla',
+                                '--speed-deg-s', '8', '--workspace-mm', *map(str, box)]
                         futures[executor.submit(follow_arm, args, shared_stop=stop, on_ready=ready[side].set)] = side
                     deadline = time.monotonic() + 10.
                     while not stop.is_set() and not all(event.is_set() for event in ready.values()):
@@ -68,7 +68,7 @@ def main():
                             raise RuntimeError(f'{futures[future]} worker stopped during admission')
                     if stop.is_set():
                         return
-                    print('DUAL_READY 左右臂均已保持，等待各侧握键', flush=True)
+                    print('DUAL_READY 双臂高跟随模式 · 各臂状态见头显', flush=True)
                     open_headset(token)
                     while not stop.is_set():
                         done, _ = wait(futures, timeout=.2, return_when=FIRST_COMPLETED)

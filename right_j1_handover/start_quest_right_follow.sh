@@ -2,8 +2,8 @@
 set -eo pipefail
 
 speed=${1:-8}
-mode=${2:-normal}
-usage='Usage: bash start_quest_right_follow.sh [3|5|8] [high|normal|response|response7|response10|stream30|replay|firmware100] (response/stream30 require 8)'
+mode=${2:-stairvla}
+usage='Usage: bash start_quest_right_follow.sh [3|5|8] [high|normal|response|response7|response10|stream30|replay|firmware100|stairvla] (response/stream30/stairvla require 8)'
 case "$speed" in
     3|5|8) ;;
     *) echo "$usage" >&2; exit 2 ;;
@@ -12,6 +12,11 @@ firmware_trial=0
 replay_only=0
 case "$mode" in
     high) follow_options=(--high-follow); wrist_crossing=0 ;;
+    stairvla)
+        [ "$speed" = 8 ] || { echo "$usage" >&2; exit 2; }
+        follow_options=(--stairvla)
+        wrist_crossing=0
+        ;;
     normal) follow_options=(--wrist-crossing); wrist_crossing=1 ;;
     stream30|replay)
         [ "$speed" = 8 ] || { echo "$usage" >&2; exit 2; }

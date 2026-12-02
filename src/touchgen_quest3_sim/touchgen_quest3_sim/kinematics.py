@@ -121,10 +121,11 @@ def filtered_target(current, desired, dt, *, retention_at_30hz=.65):
 
 class Simulator:
     def __init__(self, arm=None, expected_source='quest_webxr', *, translation_scale=.5, rotation_scale=.7,
-                 calibration_side='right'):
+                 calibration_side='right', input_timeout=.4):
         if expected_source not in ('quest_webxr', 'synthetic_regression'):
             raise ValueError('unknown input source')
         self.expected_source = expected_source
+        self.input_timeout = input_timeout
         self.arm = arm or Arm()
         self.translation_scale = translation_scale
         self.rotation_scale = rotation_scale
@@ -167,7 +168,7 @@ class Simulator:
             self.hold(hand, invalidate=True)
 
     def calibrate(self, now):
-        if any(not h['valid'] or now - h['last_rx'] > .4 for h in self.hands.values()):
+        if any(not h['valid'] or now - h['last_rx'] > self.input_timeout for h in self.hands.values()):
             self.calibration['message'] = '校准未完成：需要左右实体手柄都在跟踪中'
             return False
         if any(h['observed_button_values'][1] > .55 for h in self.hands.values()):
@@ -231,7 +232,7 @@ class Simulator:
                 self.hold(hand, invalidate=True)
                 hand['reason'] = '手柄位姿丢失' if not data.get('valid') else '不支持的手柄按键映射'
                 continue
-            if hand['last_rx'] is not None and now - hand['last_rx'] > .4:
+            if hand['last_rx'] is not None and now - hand['last_rx'] > self.input_timeout:
                 self.hold(hand, invalidate=True)
             pose = converted_pose(data)
             buttons = data.get('buttons', [])[:16]
@@ -290,7 +291,7 @@ class Simulator:
         dt = float(np.clip(dt, 0., .1))
         self.last_tick = now
         for hand in self.hands.values():
-            if hand['last_rx'] is None or now - hand['last_rx'] > .4 or not hand['valid']:
+            if hand['last_rx'] is None or now - hand['last_rx'] > self.input_timeout or not hand['valid']:
                 self.hold(hand, invalidate=True)
             if hand['grip']:
                 hand['target'] = filtered_target(hand['target'], hand['desired'], dt)
@@ -313,7 +314,7 @@ class Simulator:
             age = None if hand['observed_at'] is None else max(0., now - hand['observed_at'])
             if age is None:
                 state, text = 'missing', '尚未收到手柄数据'
-            elif age > .4:
+            elif age > self.input_timeout:
                 state, text = 'stale', '数据超时，已保持'
             elif not hand['valid']:
                 state, text = hand['input_kind'], hand['reason']

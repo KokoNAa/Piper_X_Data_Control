@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from quest_j1_trial import parse_hand, wait_for_idle_pose
+from quest_hand_input import parse_hand, wait_for_idle_pose
 from quest_right_follow_preview import (INPUT_TIMEOUT, JOINT_WINDOW, PERIOD, TRANSLATION_WINDOW_M,
                                         WRIST_CROSS_MARGIN, LocalMotionLimit, RightFollowPreview,
                                         WristCrossing, WristZeroRegion)
@@ -40,8 +40,8 @@ class RecoverableTrackingError(ValueError):
     """A position tracking stop that may be acknowledged after a confirmed hold."""
 
 
-def both_grips_released(incoming, now, *, side='right'):
-    if incoming is None or now-incoming[0].received > INPUT_TIMEOUT or incoming[0].grip >= .25:
+def both_grips_released(incoming, now, *, side='right', input_timeout=INPUT_TIMEOUT):
+    if incoming is None or now-incoming[0].received > input_timeout or incoming[0].grip >= .25:
         return False
     try:
         other = incoming[1]['hands']['left' if side == 'right' else 'right']
@@ -72,7 +72,7 @@ def confirm_tracking_recovery(read_feedback, grips_released):
 
 
 class StreamTracking:
-    """Keep the oldest still-relevant tracking checkpoint for each joint."""
+    """Monitor feedback freshness and, for bounded-lead streams, tracking."""
 
     def __init__(self, tolerance, lead, feedback_timeout):
         self.tolerance = tolerance
@@ -91,6 +91,9 @@ class StreamTracking:
             self.last_fresh = now
         elif stamp < self.last_stamp or now-self.last_fresh >= self.feedback_timeout:
             raise ValueError('连续跟随关节回读停更')
+
+        if self.lead is None:
+            return
 
         actual = np.asarray(snapshot['joints_rad'])
         lag = np.asarray(previous_target)-actual
@@ -199,7 +202,7 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
     from touchgen_quest3_sim.kinematics import Arm, CLIENT_BUILD
     from operator_panel import (GRIPPER_FAULTS, QUEST_FOLLOW_HZ, QUEST_GRIPPER_MAX_WIDTH_M,
                                 QUEST_RESPONSE_SPEED_OPTIONS, QUEST_RESPONSE_SPEED_PERCENT,
-                                QUEST_FULL_SPEED_TRIAL_SECONDS,
+                                QUEST_FULL_SPEED_TRIAL_SECONDS, QUEST_STAIRVLA_TIMEOUT,
                                 INTEGRATED_CONFIG, control, j5_crossing_required_speed, load_config,
                                 normalize_quest_gripper_width, require_session)
     from piperx_shell_capture.platform_live import LiveStore
@@ -213,11 +216,12 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                         help='Allow repeated clutches without an elapsed-time limit')
     parser.add_argument('--high-follow', action='store_true',
                         help='Request firmware high-follow while the continuous clutch is held')
+    parser.add_argument('--stairvla', action='store_true', help='Use StairVLA mapping and IK')
     parser.add_argument('--response-profile', nargs='?', type=int, const=QUEST_RESPONSE_SPEED_PERCENT,
                         choices=QUEST_RESPONSE_SPEED_OPTIONS,
                         help='Use the firmware response speed reserve in continuous normal Move J')
     parser.add_argument('--replay-latest', action='store_true', help='Open the latest recording for hold-to-run replay')
-    parser.add_argument('--firmware-100', action='store_true', help='Run one bounded 100% firmware trial')
+    parser.add_argument('--firmware-100', action='store_true', help='Run one bounded 100%% firmware trial')
     parser.add_argument('--stream-30', action='store_true',
                         help='Update the bounded normal Move J reference at 30 Hz using fresh feedback')
     parser.add_argument('--wrist-crossing', action='store_true',
@@ -238,23 +242,34 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
     controller = '左手柄' if side == 'left' else '右手柄'
     if side == 'left' and not dual:
         parser.error('左臂须使用双臂遥操入口')
-    if dual and not (args.stream_30 and args.wrist_crossing and args.response_profile == 10 and
-                     not args.replay_latest and not args.firmware_100):
-        parser.error('双臂入口使用普通 30 Hz Move J 和 10% 固件档')
+    if args.stairvla:
+        if (not args.continuous or args.speed_deg_s != 8.
+                or args.translation_only or args.firmware_100 or args.replay_latest
+                or args.response_profile is not None):
+            parser.error('StairVLA 跟随须使用连续采集入口')
+        args.high_follow = args.stream_30 = True
+        args.wrist_crossing = False
+        args.response_profile = 100
+    input_timeout = QUEST_STAIRVLA_TIMEOUT if args.stairvla else INPUT_TIMEOUT
+    stay_online = args.continuous and not (args.firmware_100 or args.replay_latest)
+    if dual and not args.stairvla:
+        parser.error('双臂入口使用 StairVLA 30 Hz 高跟随')
     if args.continuous and (args.workspace_mm is None or args.scope_reference is not None):
         parser.error('continuous following requires a confirmed workspace')
     if args.high_follow and not args.continuous:
         parser.error('high-follow requires continuous mode')
-    if args.stream_30 and (not args.continuous or args.high_follow):
+    if args.stream_30 and (not args.continuous or (args.high_follow and not args.stairvla)):
         parser.error('30 Hz streaming requires continuous normal Move J')
     if args.replay_latest and (not args.stream_30 or args.firmware_100):
         parser.error('独立回放入口需要普通 30 Hz Move J')
-    if args.response_profile and (not args.continuous or args.high_follow or args.speed_deg_s != 8.):
+    if args.response_profile and (not args.continuous or
+            (args.high_follow and not args.stairvla) or args.speed_deg_s != 8.):
         parser.error('the response profile requires continuous normal Move J at 8°/s')
-    if args.firmware_100 != (args.response_profile == 100) or (args.firmware_100 and not
+    if (not args.stairvla and args.firmware_100 != (args.response_profile == 100)) or (args.firmware_100 and not
             (args.continuous and args.stream_30 and args.wrist_crossing)):
         parser.error('100% 固件档仅可用于独立限幅试动')
-    if args.wrist_crossing and (not args.continuous or args.high_follow or args.translation_only):
+    if args.wrist_crossing and (not args.continuous or
+            (args.high_follow and not args.stairvla) or args.translation_only):
         parser.error('wrist crossing requires full-pose continuous normal Move J')
     if not re.fullmatch(r'[a-f0-9]{32}', args.token):
         parser.error('invalid Quest trial token')
@@ -289,14 +304,16 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
     motion_lock = nullcontext if dual else lambda: control.manual_motion_lock(cfg)
 
     def both_released(incoming):
-        return both_grips_released(incoming, time.monotonic(), side=side)
+        return both_grips_released(incoming, time.monotonic(), side=side, input_timeout=input_timeout)
 
     speed = math.radians(args.speed_deg_s)
     acceleration = math.radians(SPEED_PROFILES[args.speed_deg_s])
+    # StairVLA requests direct joint targets. The speed preset is for replay only.
+    follow_peak = 0. if args.stairvla else speed
     command_hz = QUEST_FOLLOW_HZ if args.continuous else cfg['hz']
     period = 1. / command_hz
     tolerance = cfg['joint_tracking_tolerance_rad']
-    stream_lead = tolerance + speed*period if args.stream_30 else None
+    stream_lead = tolerance + speed*period if args.stream_30 and not args.stairvla else None
     if not math.isclose(PERIOD, 1. / cfg['hz']):
         raise ValueError('trial sampling period does not match the driver')
     if speed > min(cfg['jog_motor_velocity_limits_rad_s']) or acceleration > min(cfg['jog_motor_acceleration_limits_rad_s2']):
@@ -308,7 +325,12 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
     def selected_firmware_percent():
         if collection is not None and collection.replay is None:
             return collection.firmware_percent
+        if args.stairvla and collection is not None:
+            return 10
         return args.response_profile
+
+    def high_follow_requested():
+        return args.high_follow and (not args.stairvla or collection is None or collection.replay is None)
 
     class QuestFollowBridge(ROSControlBridge):
         wrist_position_step = False
@@ -365,7 +387,7 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                 Parameter(name='return_pose', value=ParameterValue(
                     type=ParameterType.PARAMETER_BOOL, bool_value=return_pose)),
                 Parameter(name='quest_high_follow', value=ParameterValue(
-                    type=ParameterType.PARAMETER_BOOL, bool_value=args.high_follow)),
+                    type=ParameterType.PARAMETER_BOOL, bool_value=high_follow_requested())),
                 Parameter(name='quest_lease', value=ParameterValue(
                     type=ParameterType.PARAMETER_STRING, string_value=lease)),
             ]
@@ -375,7 +397,7 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                                   if response_percent == QUEST_RESPONSE_SPEED_PERCENT else
                                   ParameterValue(type=ParameterType.PARAMETER_INTEGER, integer_value=response_percent))
                 parameters.append(Parameter(name='quest_response', value=response_value))
-                if response_percent == 100 and firmware_selectable:
+                if response_percent == 100 and (firmware_selectable or args.stairvla):
                     parameters.append(Parameter(name='quest_continuous_100', value=ParameterValue(
                         type=ParameterType.PARAMETER_BOOL, bool_value=True)))
             request = kind.Request(parameters=parameters)
@@ -414,7 +436,7 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
         latest, released, epoch = inbox
         previous = latest[0] if latest is not None else None
         discontinuity = (hand is None or previous is None or hand.reference != previous.reference or
-                         hand.seq <= previous.seq or hand.received-previous.received > INPUT_TIMEOUT)
+                         hand.seq <= previous.seq or hand.received-previous.received > input_timeout)
         if discontinuity:
             released = None
             epoch += 1
@@ -431,7 +453,7 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                 elif hand.seq <= previous.seq:
                     input_loss_detail = '手柄帧重复或乱序'
                 else:
-                    input_loss_detail = '手柄帧间隔超过 200 ms'
+                    input_loss_detail = f'手柄帧间隔超过 {input_timeout*1000:.0f} ms'
                 lost.set()
             elif hand.grip <= .55:
                 interrupt_reason = 'grip_released'
@@ -453,7 +475,7 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                 (active is not None and
                  (active[1] != epoch or current[0].grip <= .55 or
                   (released is not None and released[0].seq > active[0].seq))) or
-                time.monotonic()-current[0].received > INPUT_TIMEOUT)
+                time.monotonic()-current[0].received > input_timeout)
 
     context = Context()
     rclpy.init(context=context, domain_id=87, signal_handler_options=SignalHandlerOptions.NO)
@@ -502,9 +524,9 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
         hud_pub.publish(String(data=json.dumps(dict(
             token=args.token, phase=phase, reason=reason, cycle=cycle, gate_open=gate,
             recovery_ticket=recovery_ticket if gate is False else None,
-            unreachable=unreachable, protection_stop=protection_stop or phase=='recovery',
+            unreachable=unreachable, protection_stop=protection_stop or phase in ('recovery', 'joint_limit'),
             collection=collection.state() if collection is not None else None,
-            target_hz=command_hz, actual_hz=round(sent_hz, 1), high_follow=args.high_follow,
+            target_hz=command_hz, actual_hz=round(sent_hz, 1), high_follow=high_follow_requested(),
             firmware_percent=selected_firmware_percent(), firmware_selectable=firmware_selectable,
             gripper_mm=round(width*1000., 1) if width is not None else None,
             gripper_target_mm=round(grip_goal*1000., 1) if grip_goal is not None else None),
@@ -515,10 +537,57 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
         bridge = bridge_class(live, cfg)
 
         def wait_idle(pose, is_cancelled, *, reporting_hold=False):
+            if args.stairvla:
+                return wait_for_idle_pose(bridge, live, cfg, pose, is_cancelled, wrist_margin_deg=0.)
             if args.wrist_crossing:
                 return wait_for_idle_pose(bridge, live, cfg, pose, is_cancelled,
                                           wrist_margin_deg=0. if reporting_hold else math.degrees(WRIST_CROSS_MARGIN))
             return wait_for_idle_pose(bridge, live, cfg, pose, is_cancelled)
+
+        def recovery_feedback(validate_pose):
+            state = bridge.driver_state()
+            stationary = control.measured_snapshot(live, cfg, require_stationary=True)
+            control.check_manufacturer_position(cfg, stationary['joints_rad'])
+            if (state['gate_open'] or not state['ready'] or not state['motors_enabled'] or
+                    state['stop_latched'] or state['fault'] is not False or
+                    arm_state is None or time.monotonic()-arm_state[0] > .6 or
+                    tuple(arm_state[1].get(k) for k in ('ctrl_mode','mode_feedback','arm_status','motion_status'))
+                    != ('1','1','0','0')):
+                raise ValueError(f'{name}尚未在 CAN Move J 中停稳')
+            return validate_pose()
+
+        def wait_for_recovery(reason, validate_pose, *, joint_limit=False):
+            phase = 'joint_limit' if joint_limit else 'recovery'
+            ticket = None if joint_limit else secrets.token_hex(8)
+            print('RECOVERY_WAIT', phase, reason, flush=True)
+            hud(phase, reason, immediate=True, recovery_ticket=ticket)
+            last_collection_frame = None
+            while not stop.is_set():
+                hud(phase, reason, recovery_ticket=ticket)
+                incoming, _, epoch = inbox
+                released = both_released(incoming)
+                if collection is not None:
+                    collection.update(incoming, released, False, new_frame=incoming is not last_collection_frame)
+                    last_collection_frame = incoming
+                if released and (joint_limit or incoming[1].get('recover_tracking') == ticket):
+                    def grips_still_released():
+                        current, _, current_epoch = inbox
+                        return (not stop.is_set() and current_epoch == epoch and both_released(current))
+                    try:
+                        angles = confirm_tracking_recovery(lambda: recovery_feedback(validate_pose),
+                                                          grips_still_released)
+                    except control.JointLimitError as exc:
+                        reason = str(exc)
+                        phase, joint_limit, ticket = 'joint_limit', True, None
+                    except ValueError as exc:
+                        reason = f'等待恢复 · {exc}' if joint_limit else f'恢复未通过 · {exc}'
+                        if not joint_limit:
+                            ticket = secrets.token_hex(8)
+                    else:
+                        print('RECOVERY_READY', 'gate_closed; waiting for a new grip', flush=True)
+                        return angles
+                time.sleep(.05)
+            return None
 
         bridge.node.create_subscription(DiagnosticArray, namespace + '/feedback/arm_status', receive_arm,
                                         qos_profile_sensor_data)
@@ -540,16 +609,28 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
             time.sleep(.04)
         else:
             raise TimeoutError('缺少新鲜实机位置、静止反馈或控制服务')
-        mode = arm[1]
-        if state['stop_latched'] or state['gate_open'] or not state['motors_enabled'] or state['fault'] is not False:
-            raise ValueError(f'{name}不是安全的空闲使能状态')
-        if (mode.get('ctrl_mode'), mode.get('mode_feedback'), mode.get('arm_status')) != ('1', '1', '0'):
-            raise ValueError('请在面板完成 CAN Move J 交接')
-        if not state['ready']:
-            if args.continuous:
-                raise ValueError('请先在面板切回 CAN 并保持当前位置')
-            print('RECOVERY', bridge.call('return_can', timeout=10), flush=True)
-        start = wait_idle(stationary['joints_rad'], stop.is_set)
+        try:
+            control.check_manufacturer_position(cfg, stationary['joints_rad'])
+            mode = arm[1]
+            if state['stop_latched'] or state['gate_open'] or not state['motors_enabled'] or state['fault'] is not False:
+                raise ValueError(f'{name}不是安全的空闲使能状态')
+            if (mode.get('ctrl_mode'), mode.get('mode_feedback'), mode.get('arm_status')) != ('1', '1', '0'):
+                raise ValueError('请在面板完成 CAN Move J 交接')
+            if not state['ready']:
+                if args.continuous:
+                    raise ValueError('请先在面板切回 CAN 并保持当前位置')
+                print('RECOVERY', bridge.call('return_can', timeout=10), flush=True)
+            start = wait_idle(stationary['joints_rad'], stop.is_set)
+        except control.JointLimitError as exc:
+            if not stay_online:
+                raise
+            print('READY awaiting joint limit recovery', side, flush=True)
+            if on_ready is not None:
+                on_ready()
+                on_ready = None
+            start = wait_for_recovery(str(exc), bridge.sample, joint_limit=True)
+            if start is None:
+                return
         origin_q = np.radians(args.scope_reference[:6]) if args.scope_reference is not None else start
         initial_tcp_pose = bridge.sample()['tcp_xyz_xyzw']
         current_tcp = np.array(initial_tcp_pose[:3])
@@ -576,12 +657,18 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                          np.minimum(model_box[1], model_start + .010))
         responsive_follow = args.continuous and not args.high_follow
         follow_settings = dict(translation_scale=.8, rotation_scale=1., filter_retention_at_30hz=.45) if responsive_follow else {}
-        model = RightFollowPreview(origin_q, cfg['joint_limits_rad'], arm=arm,
-                                   joint_speed=speed, joint_accel=acceleration,
-                                   joint_window=None if workspace is not None else joint_window,
-                                   translation_window=translation_window, saturate_target=True,
-                                   cartesian_box=model_box, translation_only=args.translation_only,
-                                   wrist_crossing=args.wrist_crossing, side=side, **follow_settings)
+        if args.stairvla:
+            from stairvla_follow import StairVLAFollowPreview
+            model = StairVLAFollowPreview(origin_q, cfg['joint_limits_rad'], arm=arm,
+                                          command_hz=command_hz, input_timeout=input_timeout, side=side)
+            print('TELEOP_BACKEND StairVLA · direct IK targets', side, flush=True)
+        else:
+            model = RightFollowPreview(
+                origin_q, cfg['joint_limits_rad'], arm=arm, joint_speed=speed, joint_accel=acceleration,
+                joint_window=None if workspace is not None else joint_window,
+                translation_window=translation_window, saturate_target=True, cartesian_box=model_box,
+                translation_only=args.translation_only, wrist_crossing=args.wrist_crossing,
+                side=side, **follow_settings)
         model.validate(np.asarray(start))
         model.q[:] = start
         if (np.linalg.norm(model_start-current_tcp) > .002 or
@@ -594,12 +681,12 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                         (not args.firmware_100 or np.all(np.abs(tcp-start_tcp) <= .011)))
             return np.linalg.norm(tcp-start_tcp) <= translation_window + .0005
 
-        if not within_workspace(current_tcp):
+        if not args.stairvla and not within_workspace(current_tcp):
             raise ValueError('当前位置已离开确认的工作区')
-        if (model_box is not None and not args.wrist_crossing and
+        if (not args.stairvla and model_box is not None and not model.wrist_crossing and
                 (np.any(model_start < model_box[0]) or np.any(model_start > model_box[1]))):
             raise ValueError('当前位置处于工作区边缘的停机余量内')
-        if workspace is not None:
+        if workspace is not None and not args.stairvla:
             print('WORKSPACE_MM', 'lower', (workspace[0]*1000.).round(3).tolist(),
                   'upper', (workspace[1]*1000.).round(3).tolist(),
                   'margin', WORKSPACE_MARGIN_M*1000., flush=True)
@@ -625,55 +712,13 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
             rotation = Rotation.from_quat(snap['tcp_xyz_xyzw'][3:])
             max_rotation = max(max_rotation, (rotation * initial_rotation.inv()).magnitude())
             max_joint = np.maximum(max_joint, np.abs(actual - model.start))
-            if not within_workspace(measured_tcp):
+            replaying = collection is not None and collection.replay is not None
+            if (not args.stairvla or replaying) and not within_workspace(measured_tcp):
                 raise ValueError('实测末端超出现场确认的工作区')
             if args.continuous and active is not None and not cancelled():
                 bridge.renew_quest_lease()
             latest_joint_feedback = actual
             return snap
-
-        def recovery_feedback():
-            state = bridge.driver_state()
-            if (state['gate_open'] or not state['ready'] or not state['motors_enabled'] or
-                    state['stop_latched'] or state['fault'] is not False or
-                    arm_state is None or time.monotonic()-arm_state[0] > .6 or
-                    tuple(arm_state[1].get(k) for k in ('ctrl_mode','mode_feedback','arm_status','motion_status'))
-                    != ('1','1','0','0')):
-                raise ValueError(f'{name}尚未在 CAN Move J 中停稳')
-            control.measured_snapshot(live, cfg, require_stationary=True)
-            return sample()
-
-        def wait_for_recovery(reason):
-            ticket = secrets.token_hex(8)
-            print('RECOVERY_WAIT', reason, flush=True)
-            last_collection_frame = None
-            while not stop.is_set():
-                hud('recovery', reason, recovery_ticket=ticket)
-                incoming, _, epoch = inbox
-                if collection is not None:
-                    collection.update(incoming, both_released(incoming),
-                                      False, new_frame=incoming is not last_collection_frame)
-                    last_collection_frame = incoming
-                if (both_released(incoming) and
-                        incoming[1].get('recover_tracking') == ticket):
-                    def grips_still_released():
-                        current, _, current_epoch = inbox
-                        return (not stop.is_set() and current_epoch == epoch and
-                                both_released(current))
-                    try:
-                        angles = confirm_tracking_recovery(recovery_feedback, grips_still_released)
-                        current, _, current_epoch = inbox
-                        if current_epoch != epoch or not both_released(current):
-                            raise ValueError('请保持两侧握键松开')
-                        model.ingest(current[1], current[0].received)
-                    except ValueError as exc:
-                        reason = f'恢复未通过 · {exc}'
-                        ticket = secrets.token_hex(8)
-                    else:
-                        print('RECOVERY_READY', 'gate_closed; waiting for a new grip', flush=True)
-                        return angles
-                time.sleep(.025)
-            return None
 
         def wait_for_tracking_sample(deadline, is_cancelled):
             # Recheck measured feedback sooner after a lagging setpoint.
@@ -757,7 +802,8 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
             if np.any((targets < limits[:, 0]) | (targets > limits[:, 1])):
                 raise ValueError('录制轨迹超出关节限位')
             wrists = targets[:, 4:6] * np.sign(current[4:6])
-            if np.any(wrists <= model.wrist_margin):
+            wrist_margin = WRIST_CROSS_MARGIN if args.stairvla else model.wrist_margin
+            if np.any(wrists <= wrist_margin):
                 raise ValueError('本条含腕轴过零，真机 Replay 暂不支持该段')
             offset = current_tcp - model_start
             for target in targets[::3]:
@@ -874,10 +920,11 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
             lost.clear()
             interrupt_reason = None
             input_loss_detail = None
-            print('READY', cycle, 'angles_deg', np.degrees(stroke_start).round(3).tolist(),
-                  'speed_deg_s', args.speed_deg_s, 'target_hz', command_hz,
+            print('READY', cycle, side, 'angles_deg', np.degrees(stroke_start).round(3).tolist(),
+                  'speed_deg_s', None if args.stairvla else args.speed_deg_s, 'target_hz', command_hz,
                   'high_follow_requested', args.high_follow, 'wrist_crossing', args.wrist_crossing,
-                  'response_profile', selected_firmware_percent(), 'stream_30', args.stream_30, flush=True)
+                  'response_profile', selected_firmware_percent(), 'stream_30', args.stream_30,
+                  'tracking_stall_guard', stream_lead is not None, flush=True)
             previous = None
             observed_epoch = inbox[2]
             deadline = time.monotonic() + 150.
@@ -887,7 +934,7 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                     observed_epoch = epoch
                     model.hold(invalidate=True)
                 if collection is not None:
-                    fresh = (incoming is not None and time.monotonic()-incoming[0].received <= INPUT_TIMEOUT)
+                    fresh = (incoming is not None and time.monotonic()-incoming[0].received <= input_timeout)
                     was_replaying = collection.replay is not None
                     if not args.replay_latest:
                         switch_firmware = collection.update(
@@ -916,7 +963,7 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                 last_rx = model.sim.last_rx
                 if args.continuous and last_rx is not None and time.monotonic() - last_rx > SHORT_TRACKING_GAP:
                     model.sim.calibration['calibrated'] = False
-                if incoming is None or time.monotonic()-incoming[0].received > INPUT_TIMEOUT:
+                if incoming is None or time.monotonic()-incoming[0].received > input_timeout:
                     model.hold(invalidate=True)
                     hud('input', last_stop)
                 elif incoming is not previous:
@@ -983,6 +1030,15 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                           ensure_ascii=False), flush=True)
                 try:
                     stroke_start = wait_idle(None, stop.is_set, reporting_hold=True)
+                except control.JointLimitError as exc:
+                    if not stay_online:
+                        raise
+                    stroke_start = wait_for_recovery(str(exc), sample, joint_limit=True)
+                    if stroke_start is None:
+                        break
+                    model.sim.release()
+                    require_release_after = time.monotonic()
+                    last_stop = '关节已回到范围内 · 松开后重新握住'
                 except (ValueError, TimeoutError, InterruptedError) as exc:
                     hud('stopped', str(exc), immediate=True, protection_stop=True)
                     break
@@ -1006,6 +1062,8 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
             first_sent = last_sent = None
             stop_reason = 'cycle_time_limit'
             planned_limit = None
+            hold_command_error = None
+            joint_limit_stop = None
             wrist_guard_stop = False
             tracking_recovery = False
             stream = StreamTracking(tolerance, stream_lead, cfg['feedback_timeout_s']) if args.stream_30 else None
@@ -1025,14 +1083,15 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                         raise InterruptedError(f'{controller}输入在开始前失效')
                     # Use the same guarded six-axis admission as saved-pose return.
                     if args.continuous:
-                        open_follow_when_stationary(bridge, speed, cancelled)
+                        open_follow_when_stationary(bridge, follow_peak, cancelled)
                     else:
                         bridge._open('joint_return', speed)
                     if args.firmware_100:
                         firmware_trial_deadline = time.monotonic() + QUEST_FULL_SPEED_TRIAL_SECONDS - .8
                     if cancelled():
                         raise InterruptedError('握键输入在开始前失效')
-                    control._wait_jog_tracking(observer, cfg, previous_target, set(range(6)), cancelled)
+                    if not args.stairvla:
+                        control._wait_jog_tracking(observer, cfg, previous_target, set(range(6)), cancelled)
                     if cancelled():
                         raise InterruptedError('握键输入已解除')
                     print('FOLLOWING', cycle, 'first_target_deg', np.degrees(previous_target).round(3).tolist(), flush=True)
@@ -1066,7 +1125,10 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                             target = model.step(now, dt, elapsed_dt=elapsed if responsive_follow else None,
                                                 measured_joints=latest_joint_feedback, lead=stream_lead)
                         except WristCrossing as request:
-                            if stream is not None:
+                            wait_previous_target = stream is not None
+                            print('WRIST_CROSSING_REQUEST', request.axis+1,
+                                  'wait_previous_target', wait_previous_target, flush=True)
+                            if wait_previous_target:
                                 control._wait_jog_tracking(observer, cfg, previous_target, set(range(6)), cancelled)
                             held = cross_wrist(request)
                             gripper = (TriggerClutch(grip_width, gripper_max_width)
@@ -1141,7 +1203,7 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                         hud('following', note, unreachable=unreachable)
                         next_tick += period
                         if last_sent >= next_tick:
-                            next_tick = last_sent + period
+                            next_tick = last_sent if args.stairvla else last_sent + period
                 except (InterruptedError, TimeoutError) as exc:
                     if isinstance(exc, TimeoutError) and not cancelled():
                         raise
@@ -1162,18 +1224,26 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                 except RecoverableTrackingError as exc:
                     stop_reason = str(exc)
                     tracking_recovery = args.continuous
+                except control.JointLimitError as exc:
+                    stop_reason = joint_limit_stop = str(exc)
                 except ValueError as exc:
                     stop_reason = str(exc)
                 finally:
-                    bridge._close_motion()
-                    active = None
-                    grip_goal = None
-            detail = (input_loss_detail or '超过 200 ms 未收到有效手柄帧') if stop_reason == 'input_lost' else None
+                    try:
+                        bridge._close_motion()
+                    except (ValueError, TimeoutError) as exc:
+                        hold_command_error = str(exc)
+                    finally:
+                        active = None
+                        grip_goal = None
+            detail = (input_loss_detail or f'超过 {input_timeout*1000:.0f} ms 未收到有效手柄帧') if stop_reason == 'input_lost' else None
             last_stop = planned_limit or detail or stop_reason
             hud('holding', last_stop, immediate=True,
                 protection_stop=stop_reason not in ('grip_released','shutdown','cycle_time_limit'))
             result = dict(cycle=cycle, commands=commands, moving_commands=int(moving_commands),
                           gripper_commands=gripper_commands, stream_30=args.stream_30,
+                          backend='stairvla' if args.stairvla else 'standard',
+                          tracking_stall_guard=stream.lead is not None if stream is not None else None,
                           firmware_percent=selected_firmware_percent(),
                           lead_limited_frames=lead_limited_frames, max_command_lead_deg=round(math.degrees(max_command_lead),3),
                           stop_reason=stop_reason,
@@ -1186,42 +1256,70 @@ def main(argv=None, *, shared_stop=None, on_ready=None):
                           tracking_wait_max_ms=round(1000.*tracking_wait_max, 1),
                           tracking_wait_over_20ms=tracking_wait_over_20ms,
                           start_deg=np.degrees(current).round(3).tolist())
+            if hold_command_error is not None:
+                result['hold_command_error'] = hold_command_error
+                last_stop += ' · 保持请求失败：' + hold_command_error
+                try:
+                    measured = control.measured_snapshot(live, cfg)
+                    control.check_manufacturer_position(cfg, measured['joints_rad'])
+                except control.JointLimitError as exc:
+                    joint_limit_stop = str(exc)
+                except ValueError:
+                    pass
+            else:
+                try:
+                    after = wait_idle(None, lambda:False, reporting_hold=True)
+                    result['final_angles_deg'] = np.degrees(after).round(3).tolist()
+                except (ValueError, TimeoutError) as exc:
+                    result['hold_check_error'] = str(exc)
+                    last_stop += ' · 保持回读未确认：' + str(exc)
+                    if isinstance(exc, control.JointLimitError):
+                        joint_limit_stop = str(exc)
+            if joint_limit_stop:
+                result['joint_limit'] = joint_limit_stop
             try:
-                after = wait_idle(None, lambda:False, reporting_hold=True)
-                result.update(final_angles_deg=np.degrees(after).round(3).tolist(),
-                              gate_open=bridge.driver_state()['gate_open'])
-            except (ValueError, TimeoutError) as exc:
-                result['hold_check_error'] = str(exc)
-                results.append(result)
-                print('CYCLE_RESULT', json.dumps(result, ensure_ascii=False), flush=True)
-                hud('stopped', stop_reason + ' · 保持回读未确认', immediate=True, protection_stop=True)
-                break
+                result['gate_open'] = bridge.driver_state()['gate_open']
+            except ValueError:
+                result['gate_open'] = None
             results.append(result)
             print('CYCLE_RESULT', json.dumps(result, ensure_ascii=False), flush=True)
+            if 'hold_command_error' in result or 'hold_check_error' in result:
+                if not stay_online or stop.is_set():
+                    hud('stopped', last_stop, immediate=True, protection_stop=True)
+                    break
+                tracking_recovery = True
             if args.firmware_100:
                 hud('stopped', '100% 固件试动结束 · 右臂保持', immediate=True)
                 break
-            if tracking_recovery:
-                recovered = wait_for_recovery(stop_reason)
+            rearm_reasons = ('grip_released', 'planned_limit', 'input_lost')
+            if args.continuous:
+                rearm_reasons += (STATIONARY_FEEDBACK_REQUIRED,)
+            if not (tracking_recovery or (stay_online and joint_limit_stop) or wrist_guard_stop
+                    or stop_reason in rearm_reasons) or stop.is_set():
+                hud('stopped', stop_reason, immediate=True)
+                break
+            if not (tracking_recovery or joint_limit_stop):
+                try:
+                    sample()
+                except control.JointLimitError as exc:
+                    if not stay_online:
+                        raise
+                    joint_limit_stop = str(exc)
+                except ValueError as exc:
+                    print('REARM_BLOCKED', str(exc), flush=True)
+                    hud('stopped', str(exc), immediate=True)
+                    break
+            if tracking_recovery or joint_limit_stop:
+                recovered = wait_for_recovery(joint_limit_stop or last_stop, sample,
+                                              joint_limit=bool(stay_online and joint_limit_stop))
                 if recovered is None:
                     break
                 stroke_start = recovered
                 require_release_after = time.monotonic()
                 model.sim.release()
-                last_stop = '已确认停稳 · 重新握住继续'
+                last_stop = ('关节已回到范围内 · 松开后重新握住' if joint_limit_stop else
+                             '已确认停稳 · 重新握住继续')
                 continue
-            rearm_reasons = ('grip_released', 'planned_limit', 'input_lost')
-            if args.continuous:
-                rearm_reasons += (STATIONARY_FEEDBACK_REQUIRED,)
-            if (stop_reason not in rearm_reasons and not wrist_guard_stop) or stop.is_set():
-                hud('stopped', stop_reason, immediate=True)
-                break
-            try:
-                sample()
-            except ValueError as exc:
-                print('REARM_BLOCKED', str(exc), flush=True)
-                hud('stopped', str(exc), immediate=True)
-                break
             if stop_reason == 'input_lost':
                 model.sim.release()
                 require_release_after = time.monotonic()

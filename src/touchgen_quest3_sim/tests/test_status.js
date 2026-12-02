@@ -10,4 +10,11 @@ assert.doesNotMatch(QuestStatus.lines(state,2000,90,true).join('\n'),/跟随中/
 assert.match(QuestStatus.lines(state,100,90,false).join('\n'),/连接断开/);
 state.hands.left={...hand,valid:false,status_text:'手部追踪：请拿起实体手柄'};
 assert.match(QuestStatus.lines(state,100,90,true).join('\n'),/手部追踪/);
+const jointLimit={phase:'joint_limit',reason:'J4 实测 +90.107° 超限'};
+const paused=QuestStatus.rightFollow(jointLimit).join('\n');
+assert.match(paused,/动作暂停/);
+assert.match(paused,/J4 实测/);
+assert.match(paused,/重新握键继续/);
+assert.doesNotMatch(paused,/已结束遥操/);
+assert.match(QuestStatus.dualFollow(null,jointLimit).join('\n'),/J4 实测/);
 console.log('PASS: status labels, button values, stale state and disconnection');
